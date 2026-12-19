@@ -20,7 +20,7 @@
 - 가사를 교회 스크린에 송출 시 테두리가 없는 폰트의 경우 배경에 따라 글자가 잘 안 보이는 문제 발생 (디자인은 덤)
 
 # 프로그램 사용 이미지
-<img width="822" height="572" alt="프로그램 실행 이미지" src="docs/images/program.png" />
+<img width="822" height="572" alt="프로그램 실행 이미지" src="docs/images/program-hello.png" />
 
 # 사용한 기술
 - 당시 최신 버전 GPT 5.5 코덱스
