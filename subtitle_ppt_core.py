@@ -64,11 +64,10 @@ def get_subtitle_line_count(text: str) -> int:
     return normalize_subtitle_line_breaks(text).count("\n") + 1
 
 
-def _validated_line_count(text: str, slide_no=None) -> int:
+def _validated_line_count(text: str, slide_no: int) -> int:
     line_count = get_subtitle_line_count(text)
     if line_count > MAX_SUBTITLE_LINES:
-        prefix = f"슬라이드 {slide_no}의 " if slide_no is not None else ""
-        raise ValueError(f"{prefix}자막은 최대 {MAX_SUBTITLE_LINES}줄까지만 입력할 수 있습니다.")
+        raise ValueError(f"슬라이드 {slide_no}의 자막은 최대 {MAX_SUBTITLE_LINES}줄까지만 입력할 수 있습니다.")
     return line_count
 
 
@@ -197,43 +196,25 @@ def _position_subtitle_box(shape, position, slide_width):
 
 
 def _apply_subtitle_to_slide(
-    slide,
+    boxes,
     subtitle_text: str,
     font_size_pt=None,
-    auto_height: bool = True,
-    height_padding_lines: float = 0.0,
     *,
-    layout_by_lines=None,
-    numeric_options_validated: bool = False,
-    validated_line_count=None,
-    slide_no=1,
+    layout=None,
     subtitle_position=None,
     slide_width=None,
 ):
-    if not numeric_options_validated:
-        validate_subtitle_numeric_options(font_size_pt, height_padding_lines)
-
-    if validated_line_count is None:
-        validated_line_count = _validated_line_count(subtitle_text)
-
-    back_shape, front_shape = _get_text_shapes_for_subtitle(slide)
+    back_shape, front_shape = boxes
     if back_shape is None or front_shape is None:
         return False
 
-    if auto_height:
-        if not layout_by_lines:
-            layout_by_lines = _build_subtitle_layout(
-                back_shape, front_shape, font_size_pt, height_padding_lines,
-            )
-            _validate_subtitle_top(layout_by_lines[validated_line_count], slide_no)
-        new_height, back_top, front_top = layout_by_lines[validated_line_count]
-
-    for shape in (back_shape, front_shape):
+    for shape in boxes:
         replace_text_keep_style(shape, subtitle_text, font_size_pt=font_size_pt)
         if subtitle_position is not None:
             _position_subtitle_box(shape, subtitle_position, slide_width)
 
-    if auto_height:
+    if layout is not None:
+        new_height, back_top, front_top = layout
         back_shape.top = Emu(back_top)
         front_shape.top = Emu(front_top)
         back_shape.height = Emu(new_height)
@@ -295,6 +276,7 @@ def create_ppt_from_template_per_slide(
     subtitle_position=None,
 ):
     """자막 위치는 left, center 중에서 선택하며 생략하면 템플릿 정렬을 유지한다."""
+    validate_output_path(template_path, output_path)
     if subtitle_position not in (None, "left", "center"):
         raise ValueError("자막 위치는 좌측 또는 중앙을 선택하세요.")
     validate_subtitle_numeric_options(font_size_pt, height_padding_lines)
@@ -320,17 +302,19 @@ def create_ppt_from_template_per_slide(
             f"템플릿 PPT는 슬라이드가 1개인 파일만 사용할 수 있습니다. 현재 템플릿 슬라이드 수: {template_slide_count}"
         )
 
-    slide_keys = (int(k) for k in subtitles_by_slide if isinstance(k, int) or str(k).isdigit())
-    last_slide_no = max(slide_keys, default=1)
+    last_slide_no = 1
+    for key in subtitles_by_slide:
+        if isinstance(key, int) or str(key).isdigit():
+            last_slide_no = max(last_slide_no, int(key))
+
     source_slide = prs.slides[0]
-    layout_by_lines = None
-    if auto_height and last_slide_no > 1:
-        back, front = _get_text_shapes_for_subtitle(source_slide)
-        if back is not None and front is not None:
-            layout_by_lines = _build_subtitle_layout(back, front, font_size_pt, height_padding_lines)
-            for slide_no in range(1, last_slide_no + 1):
-                _, line_count = prepared_subtitles.get(slide_no, ("", 1))
-                _validate_subtitle_top(layout_by_lines[line_count], slide_no)
+    source_boxes = _get_text_shapes_for_subtitle(source_slide)
+    layout_by_lines = {}
+    if auto_height and None not in source_boxes:
+        layout_by_lines = _build_subtitle_layout(*source_boxes, font_size_pt, height_padding_lines)
+        for slide_no in range(1, last_slide_no + 1):
+            _, line_count = prepared_subtitles.get(slide_no, ("", 1))
+            _validate_subtitle_top(layout_by_lines[line_count], slide_no)
 
     for _ in range(1, last_slide_no):
         clone_slide(prs, source_slide)
@@ -340,17 +324,13 @@ def create_ppt_from_template_per_slide(
 
     for slide_index, slide in enumerate(prs.slides, start=1):
         subtitle_text, line_count = prepared_subtitles.get(slide_index, ("", 1))
+        boxes = source_boxes if slide_index == 1 else _get_text_shapes_for_subtitle(slide)
 
         applied = _apply_subtitle_to_slide(
-            slide=slide,
+            boxes=boxes,
             subtitle_text=subtitle_text,
             font_size_pt=font_size_pt,
-            auto_height=auto_height,
-            height_padding_lines=height_padding_lines,
-            layout_by_lines=layout_by_lines,
-            numeric_options_validated=True,
-            validated_line_count=line_count,
-            slide_no=slide_index,
+            layout=layout_by_lines.get(line_count),
             subtitle_position=subtitle_position,
             slide_width=slide_width,
         )
@@ -360,7 +340,6 @@ def create_ppt_from_template_per_slide(
     if processed_count == 0:
         raise ValueError("자막 박스 2개 이상이 있는 슬라이드를 찾지 못했습니다.")
 
-    validate_output_path(template_path, output_path)
     prs.save(output_path)
     return {
         "output_path": output_path,
