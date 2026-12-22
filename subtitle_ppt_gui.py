@@ -71,7 +71,7 @@ class App(tk.Tk):
         self.var_slide_status = tk.StringVar(value="슬라이드 1 / 1")
         self.var_created_status = tk.StringVar(value="입력된 자막 슬라이드 수: 0")
 
-        self.subtitles_by_slide = {1: ""}
+        self.subtitles_by_slide = [None, ""]
         self.previous_slide_no = 1
         self.is_loading_text = False
 
@@ -79,7 +79,13 @@ class App(tk.Tk):
 
     @property
     def slide_count(self):
-        return len(self.subtitles_by_slide)
+        # 슬라이드 번호와 리스트 인덱스를 일치시키기 위해 0번 칸은 None으로 비워 둔다.
+        # len()에는 0번 칸도 포함되므로 1을 뺀다. 자막이 없는 실제 슬라이드("")는 개수에 포함한다.
+        return len(self.subtitles_by_slide) - 1
+
+    def _iter_subtitles(self):
+        for slide_no in range(1, self.slide_count + 1):
+            yield slide_no, self.subtitles_by_slide[slide_no]
 
     def _build_ui(self):
         root = ttk.Frame(self, padding=12)
@@ -225,7 +231,7 @@ class App(tk.Tk):
         return self.refresh_created_status()
 
     def refresh_created_status(self) -> int:
-        created_count = sum(1 for v in self.subtitles_by_slide.values() if str(v).strip())
+        created_count = sum(1 for _, text in self._iter_subtitles() if text.strip())
         self.var_created_status.set(f"입력된 자막 슬라이드 수: {created_count}")
         return created_count
 
@@ -246,7 +252,7 @@ class App(tk.Tk):
     def load_slide_text(self, slide_no):
         if slide_no < 1 or slide_no > self.slide_count:
             return
-        text = self.subtitles_by_slide.get(slide_no, "")
+        text = self.subtitles_by_slide[slide_no]
         self.is_loading_text = True
         try:
             self.text_input.delete("1.0", "end")
@@ -255,14 +261,16 @@ class App(tk.Tk):
             self.text_input.edit_modified(False)
             self.is_loading_text = False
 
-    def on_slide_changed(self, event=None):
-        new_slide_no = self.get_current_slide_number()
-        old_slide_no = self.previous_slide_no
-
-        self.save_slide_text(old_slide_no)
-        self.load_slide_text(new_slide_no)
-        self.previous_slide_no = new_slide_no
+    def _switch_slide(self, slide_no, *, save_current=True):
+        if save_current:
+            self.save_slide_text(self.previous_slide_no)
+        self.var_current_slide.set(str(slide_no))
+        self.load_slide_text(slide_no)
+        self.previous_slide_no = slide_no
         self.refresh_slide_ui()
+
+    def on_slide_changed(self, event=None):
+        self._switch_slide(self.get_current_slide_number())
 
     def on_text_changed(self, event=None):
         if self.is_loading_text or not self.text_input.edit_modified():
@@ -271,7 +279,7 @@ class App(tk.Tk):
 
         current_slide_no = self.previous_slide_no
         text = self.text_input.get("1.0", "end-1c")
-        previous_text = self.subtitles_by_slide.get(current_slide_no, "")
+        previous_text = self.subtitles_by_slide[current_slide_no]
         if text == previous_text:
             return
 
@@ -286,13 +294,8 @@ class App(tk.Tk):
             self.refresh_created_status()
 
     def add_slide_slot(self):
-        self.save_slide_text(self.previous_slide_no)
-        new_slide_no = self.slide_count + 1
-        self.subtitles_by_slide[new_slide_no] = ""
-        self.var_current_slide.set(str(new_slide_no))
-        self.load_slide_text(new_slide_no)
-        self.previous_slide_no = new_slide_no
-        self.refresh_slide_ui()
+        self.subtitles_by_slide.append("")
+        self._switch_slide(self.slide_count)
 
     def delete_slide_slot(self):
         current_slide_no = self.get_current_slide_number()
@@ -311,16 +314,10 @@ class App(tk.Tk):
             self.refresh_slide_ui()
             return
 
-        last_slide_no = self.slide_count
-        for slide_no in range(current_slide_no, last_slide_no):
-            self.subtitles_by_slide[slide_no] = self.subtitles_by_slide[slide_no + 1]
-        del self.subtitles_by_slide[last_slide_no]
+        del self.subtitles_by_slide[current_slide_no]
 
-        next_slide_no = min(current_slide_no, self.slide_count)
-        self.var_current_slide.set(str(next_slide_no))
-        self.load_slide_text(next_slide_no)
-        self.previous_slide_no = next_slide_no
-        self.refresh_slide_ui()
+        # 삭제 전에 저장했으므로 번호가 바뀐 자막에 이전 내용을 덮어쓰지 않는다.
+        self._switch_slide(min(current_slide_no, self.slide_count), save_current=False)
 
     def generate(self):
         template_path = self.var_template.get().strip()
@@ -334,7 +331,7 @@ class App(tk.Tk):
             messagebox.showerror("입력 오류", "자막이 입력되지 않았습니다.")
             return
 
-        for slide_no, subtitle in self.subtitles_by_slide.items():
+        for slide_no, subtitle in self._iter_subtitles():
             if get_subtitle_line_count(subtitle) > MAX_SUBTITLE_LINES:
                 messagebox.showerror(
                     "오류",
@@ -387,7 +384,7 @@ class App(tk.Tk):
             result = create_ppt_from_template_per_slide(
                 template_path=template_path,
                 output_path=output_path,
-                subtitles_by_slide=self.subtitles_by_slide,
+                subtitles_by_slide=dict(self._iter_subtitles()),
                 font_size_pt=font_size_value,
                 auto_height=auto_height,
                 height_padding_lines=height_padding_lines_value,
